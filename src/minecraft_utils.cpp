@@ -35,6 +35,7 @@
 #include <cstdlib>
 #include "../../libc-shim/src/win32/va.h"
 #include "win32_libz.h"
+#include <mcpelauncher/win32_gl.h>
 #else
 #include <unistd.h>
 #include <sys/wait.h>
@@ -1187,17 +1188,22 @@ size_t MinecraftUtils::getLibraryBase(void* handle) {
 }
 
 void MinecraftUtils::setupGLES2Symbols(void* (*resolver)(const char*)) {
-#ifdef _WIN32
-    (void) resolver;
-    throw std::runtime_error("GLES2 symbol wrappers are not implemented on Windows");
-#endif
     int i = 0;
     std::unordered_map<std::string, void*> syms;
     while(true) {
         const char* sym = glesv2_symbols[i];
         if(sym == nullptr)
             break;
+#ifdef _WIN32
+        void* host = resolver(sym);
+        const char* sig = win32gl::signatureFor(sym);
+        if(host != nullptr && sig == nullptr) {
+            Log::error("MinecraftUtils", "No ABI signature for GL function %s", sym);
+        }
+        syms[sym] = host != nullptr ? win32gl::wrapFunction(host, sig) : nullptr;
+#else
         syms[sym] = resolver(sym);
+#endif
         i++;
     }
     linker::load_library("libGLESv2.so", syms);
