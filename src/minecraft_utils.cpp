@@ -137,6 +137,12 @@ void MinecraftUtils::stubFMod() {
         return (void*) nullptr; });
 }
 
+void MinecraftUtils::stubAndroid() {
+    HybrisUtils::stubSymbols("libandroid.so", android_symbols, HOSTFN (void* (*)())[]() {
+        Log::warn("Launcher", "libandroid stub called");
+        return (void*) nullptr; });
+}
+
 void MinecraftUtils::setupHybris() {
 #ifdef _WIN32
     linker::load_library("libz.so", win32libz::symbols());

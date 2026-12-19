@@ -30,6 +30,7 @@ public:
 
     static void* loadFMod();
     static void stubFMod();
+    static void stubAndroid();
 
     static const char* getLibraryAbi();
 
