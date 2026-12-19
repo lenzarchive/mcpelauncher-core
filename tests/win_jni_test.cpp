@@ -6,9 +6,9 @@ using shim::abi::sysv_va;
 
 static std::vector<jvalue> SHIM_SYSV_ABI vf(const char* sig, ...) {
     __builtin_sysv_va_list ap;
-    __builtin_va_start(ap, sig);
+    __builtin_sysv_va_start(ap, sig);
     auto r = jvaluesFromSysv(reinterpret_cast<sysv_va*>(ap), sig);
-    __builtin_va_end(ap);
+    __builtin_sysv_va_end(ap);
     return r;
 }
 static long long SHIM_SYSV_ABI sum8(long long a,long long b,long long c,long long d,long long e,long long f,long long g,long long h){ return a+2*b+3*c+4*d+5*e+6*f+7*g+8*h; }
