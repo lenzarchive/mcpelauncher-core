@@ -3,6 +3,7 @@
 #include <log.h>
 #include <cstring>
 #include <climits>
+#include <cstdint>
 #include <stdexcept>
 #include <mcpelauncher/linker.h>
 

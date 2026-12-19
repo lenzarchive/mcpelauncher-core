@@ -5,7 +5,13 @@
 #include <cstring>
 #include <csignal>
 #include <cxxabi.h>
+#include <chrono>
+#ifdef _WIN32
+#include <windows.h>
+#include <atomic>
+#else
 #include <execinfo.h>
+#endif
 #include <mcpelauncher/linker.h>
 #include <thread>
 #include <mcpelauncher/patch_utils.h>
@@ -13,6 +19,105 @@
 
 bool CrashHandler::hasCrashed = false;
 
+#ifdef _WIN32
+static void printLinkerFrame(int i, void* addr) {
+    Dl_info symInfo;
+    if (addr && linker::dladdr(addr, &symInfo)) {
+        char* demangled = nullptr;
+        if (symInfo.dli_sname) {
+            int status = 0;
+            demangled = abi::__cxa_demangle(symInfo.dli_sname, nullptr, nullptr, &status);
+        }
+        printf("# %i LINKER %s+0x%llx in %s+0x%llx [%p]\n", i, demangled ? demangled : (symInfo.dli_sname ? symInfo.dli_sname : "?"),
+               (unsigned long long) ((size_t) addr - (size_t) symInfo.dli_saddr), symInfo.dli_fname ? symInfo.dli_fname : "?",
+               (unsigned long long) ((size_t) addr - (size_t) symInfo.dli_fbase), addr);
+        free(demangled);
+    }
+}
+
+void CrashHandler::dumpAndExit(int code, void** sp, void* rip) {
+    if (hasCrashed)
+        return;
+    hasCrashed = true;
+
+    std::thread([code]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        printf("Backtrace or dumping stack hung up, aborting\n");
+        printf("Exit code %d\n", code);
+        fflush(stdout);
+        _Exit(code);
+    }).detach();
+
+    printf("Crash at %p\n", rip);
+    printLinkerFrame(0, rip);
+    printf("Dumping stack...\n");
+    void** top = (void**) ((NT_TIB*) NtCurrentTeb())->StackBase;
+    for (int i = 0; i < 1000 && sp != nullptr && sp < top; i++, sp++)
+        printLinkerFrame(i, *sp);
+    printf("program failed with exception or signal: %d\n", code);
+    fflush(stdout);
+    _Exit(code);
+}
+
+void CrashHandler::crtSignal(int sig) {
+    printf("Signal %i received\n", sig);
+    void* marker = nullptr;
+    dumpAndExit(sig, &marker, nullptr);
+}
+
+long CrashHandler::unhandledFilter(void* p) {
+    auto ep = (EXCEPTION_POINTERS*) p;
+    printf("Exception 0x%08lx at %p\n", (unsigned long) ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress);
+    dumpAndExit((int) ep->ExceptionRecord->ExceptionCode, (void**) ep->ContextRecord->Rsp, (void*) ep->ContextRecord->Rip);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void* patchedFsPrefix[256];
+static std::atomic<int> patchedFsPrefixCount{0};
+
+long CrashHandler::vectoredFilter(void* p) {
+    auto ep = (EXCEPTION_POINTERS*) p;
+    DWORD code = ep->ExceptionRecord->ExceptionCode;
+    unsigned char* ip = (unsigned char*) ep->ContextRecord->Rip;
+    if (code == EXCEPTION_BREAKPOINT) {
+        if (ip != nullptr && *ip == 0xCC) {
+            ep->ContextRecord->Rip += 1;
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    if (code == EXCEPTION_ACCESS_VIOLATION && ip != nullptr) {
+        if (*ip == 0x64) {
+            DWORD old;
+            if (!VirtualProtect(ip, 1, PAGE_EXECUTE_READWRITE, &old))
+                return EXCEPTION_CONTINUE_SEARCH;
+            *ip = 0x65;
+            VirtualProtect(ip, 1, old, &old);
+            FlushInstructionCache(GetCurrentProcess(), ip, 1);
+            int n = patchedFsPrefixCount.fetch_add(1);
+            if (n < 256)
+                patchedFsPrefix[n] = ip;
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
+        if (*ip == 0x65) {
+            int n = patchedFsPrefixCount.load();
+            for (int i = 0; i < n && i < 256; i++)
+                if (patchedFsPrefix[i] == ip)
+                    return EXCEPTION_CONTINUE_EXECUTION;
+        }
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void CrashHandler::registerCrashHandler() {
+    AddVectoredExceptionHandler(1, (PVECTORED_EXCEPTION_HANDLER) vectoredFilter);
+    SetUnhandledExceptionFilter((LPTOP_LEVEL_EXCEPTION_FILTER) unhandledFilter);
+    signal(SIGSEGV, crtSignal);
+    signal(SIGABRT, crtSignal);
+    signal(SIGFPE, crtSignal);
+    signal(SIGILL, crtSignal);
+}
+#else
 void CrashHandler::handleSignal(int signal, void *aptr) {
     printf("Signal %i received\n", signal);
 
@@ -155,3 +260,4 @@ void CrashHandler::registerCrashHandler() {
 #endif
     }
 }
+#endif

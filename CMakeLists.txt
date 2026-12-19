@@ -13,6 +13,12 @@ target_link_libraries(mcpelauncher-core PUBLIC mcpelauncher-common logger linker
 #target_link_libraries(mcpelauncher-core PRIVATE linker_private)
 #workaround
 target_include_directories(mcpelauncher-core PRIVATE ../mcpelauncher-linker/ ../mcpelauncher-linker/include ../mcpelauncher-linker/core/base/include ../mcpelauncher-linker/core/liblog/include ../mcpelauncher-linker/core/libcutils/include)
+if (WIN32)
+    find_package(ZLIB REQUIRED)
+    target_sources(mcpelauncher-core PRIVATE src/win32_libz.cpp src/win32_libz.h)
+    target_include_directories(mcpelauncher-core BEFORE PRIVATE ../mcpelauncher-linker/include/win32)
+    target_link_libraries(mcpelauncher-core PRIVATE ZLIB::ZLIB)
+endif()
 target_compile_definitions(mcpelauncher-core PRIVATE PATH_MAX=256 _GNU_SOURCE)
 target_compile_options(mcpelauncher-core PRIVATE -include compat.h)
 if (APPLE)

@@ -22,8 +22,23 @@
 #include <libkern/OSCacheControl.h>
 #include <pthread.h>
 #endif
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <libc_shim_abi.h>
+#include <thread>
+#include <cstdlib>
+#include "../../libc-shim/src/win32/va.h"
+#include "win32_libz.h"
+#else
 #include <unistd.h>
 #include <sys/wait.h>
+#endif
 #include <sys/stat.h>
 #include <stdexcept>
 #include <cstring>
@@ -31,8 +46,25 @@
 #include <EnvPathUtil.h>
 #include <jnivm.h>
 
+#ifdef _WIN32
+struct HostFnTag {};
+template <typename R, typename... A>
+static void* operator%(HostFnTag, R (*fn)(A...)) {
+    return shim::abi::wrap_fwd(fn);
+}
+#define HOSTFN HostFnTag() %
+static const bool kPatchFmodDefault = false;
+#else
+#define HOSTFN (void*)
+static const bool kPatchFmodDefault = true;
+#endif
+
 void MinecraftUtils::workaroundLocaleBug() {
-    setenv("LC_ALL", "C", 1);  // HACK: Force set locale to one recognized by MCPE so that the outdated C++ standard library MCPE uses doesn't fail to find one
+#ifdef _WIN32
+    _putenv_s("LC_ALL", "C");
+#else
+    setenv("LC_ALL", "C", 1);
+#endif  // HACK: Force set locale to one recognized by MCPE so that the outdated C++ standard library MCPE uses doesn't fail to find one
 }
 
 static bool ReadEnvFlag(const char* name, bool def = false) {
@@ -52,7 +84,12 @@ std::unordered_map<std::string, void*> MinecraftUtils::getLibCSymbols() {
 }
 
 void* MinecraftUtils::loadLibM() {
-#ifdef __APPLE__
+#ifdef _WIN32
+    std::unordered_map<std::string, void*> libmSyms;
+    for(auto const& s : shim::get_libm_shimmed_symbols())
+        libmSyms[s.name] = s.value;
+    void* libmLib = linker::load_library("libm.so", libmSyms);
+#elif defined(__APPLE__)
     void* libmLib = HybrisUtils::loadLibraryOS("libm.so", "libm.dylib", libm_symbols, std::unordered_map<std::string, void*>{{std::string("sincos"), (void*)__sincos}, {std::string("sincosf"), (void*)__sincosf}});
 #elif defined(__FreeBSD__)
     void* libmLib = HybrisUtils::loadLibraryOS("libm.so", "libm.so", libm_symbols);
@@ -65,6 +102,9 @@ void* MinecraftUtils::loadLibM() {
 }
 
 void* MinecraftUtils::loadFMod() {
+#ifdef _WIN32
+    throw std::runtime_error("Native fmod is not supported on Windows");
+#else
     void* fmodLib = HybrisUtils::loadLibraryOS("libfmod.so", PathHelper::findDataFile(std::string("lib/native/") + getLibraryAbi() +
 #ifdef __APPLE__
 #if defined(__i386__)
@@ -87,15 +127,19 @@ void* MinecraftUtils::loadFMod() {
     if(fmodLib == nullptr)
         throw std::runtime_error("Failed to load fmod");
     return fmodLib;
+#endif
 }
 
 void MinecraftUtils::stubFMod() {
-    HybrisUtils::stubSymbols("libfmod.so", fmod_symbols, (void*)(void* (*)())[]() {
+    HybrisUtils::stubSymbols("libfmod.so", fmod_symbols, HOSTFN (void* (*)())[]() {
         Log::warn("Launcher", "FMod stub called");
         return (void*) nullptr; });
 }
 
 void MinecraftUtils::setupHybris() {
+#ifdef _WIN32
+    linker::load_library("libz.so", win32libz::symbols());
+#else
     HybrisUtils::loadLibraryOS("libz.so",
 #ifdef __APPLE__
                                "libz.dylib"
@@ -106,6 +150,7 @@ void MinecraftUtils::setupHybris() {
 #endif
                                ,
                                libz_symbols);
+#endif
     HybrisUtils::hookAndroidLog();
     setupApi();
     linker::load_library("libOpenSLES.so", {});
@@ -115,6 +160,7 @@ void MinecraftUtils::setupHybris() {
     linker::load_library("libz.so", {});  // needed for <0.17
 }
 
+#ifndef _WIN32
 static std::vector<const char*> convertToC(std::vector<std::string> const& v) {
     std::vector<const char*> ret;
     for (auto const& i : v)
@@ -122,6 +168,7 @@ static std::vector<const char*> convertToC(std::vector<std::string> const& v) {
     ret.push_back(nullptr);
     return std::move(ret);
 }
+#endif
 
 
 struct GoogleCredentials {
@@ -141,116 +188,232 @@ static std::string getUiExecutablePath() {
     return "mcpelauncher-ui-qt";
 }
 
-static void requestGoogleCredentials(void (*onsuccess)(GoogleCredentials creds), void (*onfailure)(const char* error)) {
-    const void* caller_addr = __builtin_return_address(0);
+#ifdef _WIN32
+static std::string quoteWindowsArg(std::string const& a) {
+    if(!a.empty() && a.find_first_of(" \t\n\v\"") == std::string::npos)
+        return a;
+    std::string r = "\"";
+    size_t backslashes = 0;
+    for(char c : a) {
+        if(c == '\\') {
+            backslashes++;
+            continue;
+        }
+        if(c == '"') {
+            r.append(backslashes * 2 + 1, '\\');
+            r += '"';
+        } else {
+            r.append(backslashes, '\\');
+            r += c;
+        }
+        backslashes = 0;
+    }
+    r.append(backslashes * 2, '\\');
+    r += '"';
+    return r;
+}
+
+static void readHandleToString(HANDLE h, std::string& out) {
+    char buf[1024];
+    DWORD n;
+    while(ReadFile(h, buf, sizeof(buf), &n, nullptr) && n > 0)
+        out.append(buf, n);
+}
+
+static bool runProcess(std::vector<std::string> const& args, std::string& outStdOut, std::string& outStdErr, int& status, std::string& failure) {
+    SECURITY_ATTRIBUTES sa;
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = nullptr;
+    sa.bInheritHandle = TRUE;
+    HANDLE outR = nullptr, outW = nullptr, errR = nullptr, errW = nullptr, inR = nullptr, inW = nullptr;
+    if(!CreatePipe(&outR, &outW, &sa, 0) || !CreatePipe(&errR, &errW, &sa, 0) || !CreatePipe(&inR, &inW, &sa, 0)) {
+        failure = "Failed to create pipes for Google credentials process";
+        return false;
+    }
+    SetHandleInformation(outR, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(errR, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(inW, HANDLE_FLAG_INHERIT, 0);
+    std::string cmd;
+    for(auto const& a : args) {
+        if(!cmd.empty())
+            cmd += ' ';
+        cmd += quoteWindowsArg(a);
+    }
+    STARTUPINFOA si;
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = outW;
+    si.hStdError = errW;
+    si.hStdInput = inR;
+    PROCESS_INFORMATION pi;
+    memset(&pi, 0, sizeof(pi));
+    BOOL ok = CreateProcessA(nullptr, &cmd[0], nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    DWORD createError = ok ? 0 : GetLastError();
+    CloseHandle(outW);
+    CloseHandle(errW);
+    CloseHandle(inR);
+    CloseHandle(inW);
+    if(!ok) {
+        CloseHandle(outR);
+        CloseHandle(errR);
+        failure = "Failed to start Google credentials process, error " + std::to_string((unsigned long) createError);
+        return false;
+    }
+    std::thread errReader([&]() { readHandleToString(errR, outStdErr); });
+    readHandleToString(outR, outStdOut);
+    errReader.join();
+    CloseHandle(outR);
+    CloseHandle(errR);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD exitCode = 0;
+    BOOL gotExit = GetExitCodeProcess(pi.hProcess, &exitCode);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if(!gotExit) {
+        failure = "Failed to wait for Google credentials process";
+        return false;
+    }
+    status = (int) exitCode;
+    return true;
+}
+#else
+static bool runProcess(std::vector<std::string> const& args, std::string& outStdOut, std::string& outStdErr, int& status, std::string& failure) {
+    char ret[1024];
+
+    int pipes[3][2];
+    static const int PIPE_STDOUT = 0;
+    static const int PIPE_STDERR = 1;
+    static const int PIPE_STDIN = 2;
+    static const int PIPE_READ = 0;
+    static const int PIPE_WRITE = 1;
+
+    pipe(pipes[PIPE_STDOUT]);
+    pipe(pipes[PIPE_STDERR]);
+    pipe(pipes[PIPE_STDIN]);
+
+    int pid;
+    if (!(pid = fork())) {
+        signal(SIGPIPE, SIG_IGN);
+        auto argvc = convertToC(args);
+        dup2(pipes[PIPE_STDOUT][PIPE_WRITE], STDOUT_FILENO);
+        dup2(pipes[PIPE_STDERR][PIPE_WRITE], STDERR_FILENO);
+        dup2(pipes[PIPE_STDIN][PIPE_READ], STDIN_FILENO);
+        close(pipes[PIPE_STDIN][PIPE_WRITE]);
+        close(pipes[PIPE_STDOUT][PIPE_WRITE]);
+        close(pipes[PIPE_STDERR][PIPE_WRITE]);
+        close(pipes[PIPE_STDIN][PIPE_READ]);
+        close(pipes[PIPE_STDOUT][PIPE_READ]);
+        close(pipes[PIPE_STDERR][PIPE_READ]);
+        int r = execvp(argvc[0], (char**) argvc.data());
+        printf("Show: execvp() error %i %s", r, strerror(errno));
+        close(STDOUT_FILENO);
+        close(STDERR_FILENO);
+        close(STDIN_FILENO);
+        _exit(r);
+    }
+    close(pipes[PIPE_STDIN][PIPE_WRITE]);
+    close(pipes[PIPE_STDIN][PIPE_READ]);
+
+    close(pipes[PIPE_STDOUT][PIPE_WRITE]);
+    close(pipes[PIPE_STDERR][PIPE_WRITE]);
+
+    ssize_t r;
+    while ((r = read(pipes[PIPE_STDOUT][PIPE_READ], ret, 1024)) > 0)
+        outStdOut += std::string(ret, (size_t) r);
+    while ((r = read(pipes[PIPE_STDERR][PIPE_READ], ret, 1024)) > 0)
+        outStdErr += std::string(ret, (size_t) r);
+
+    close(pipes[PIPE_STDOUT][PIPE_READ]);
+    close(pipes[PIPE_STDERR][PIPE_READ]);
+
+    int wstatus;
+    while(true) {
+        int err = waitpid(pid, &wstatus, 0);
+        if(err == -1) {
+            if(errno == EINTR) {
+                continue;
+            }
+            failure = "Failed to wait for Google credentials process: " + std::string(strerror(errno));
+            return false;
+        }
+        if(WIFSIGNALED(wstatus)) {
+            failure = "Google credentials process terminated by signal " + std::to_string(WTERMSIG(wstatus));
+            return false;
+        }
+        if(!WIFEXITED(wstatus)) {
+            failure = "Google credentials process did not exit normally";
+            return false;
+        }
+        break;
+    }
+    status = WEXITSTATUS(wstatus);
+    return true;
+}
+#endif
+
+template <typename S, typename F>
+static void requestGoogleCredentialsImpl(const void* caller_addr, S onsuccess, F onfailure) {
     Dl_info info;
     if(linker::dladdr(caller_addr, &info) != 0) {
         Log::info("Launcher", "Google credentials requested from %s", info.dli_fname);
 
         std::vector<std::string> args = {getUiExecutablePath(), "--request-google-credentials", "-v" , "--mod", info.dli_fname};
         Log::info("Launcher", "Executing google credentials helper: %s", args[0].c_str());
-        char ret[1024];
 
-        int pipes[3][2];
-        static const int PIPE_STDOUT = 0;
-        static const int PIPE_STDERR = 1;
-        static const int PIPE_STDIN = 2;
-        static const int PIPE_READ = 0;
-        static const int PIPE_WRITE = 1;
+        std::string outputStdOut;
+        std::string outputStdErr;
+        std::string failure;
+        int status = 0;
+        if(!runProcess(args, outputStdOut, outputStdErr, status, failure)) {
+            onfailure(failure.data());
+            return;
+        }
 
-        pipe(pipes[PIPE_STDOUT]);
-        pipe(pipes[PIPE_STDERR]);
-        pipe(pipes[PIPE_STDIN]);
+        if (status == 0) {
+            Log::info("Launcher", "Obtained Google credentials from helper"); 
+            size_t creds = outputStdErr.find("CRED=");
+            if(creds != std::string::npos) {
+                std::string credstr = outputStdErr.substr(creds + 5);
+                size_t newline = credstr.find('\n');
+                if(newline != std::string::npos) {
+                    credstr = credstr.substr(0, newline);
+                }
+                size_t sep = credstr.find(':');
+                if(sep != std::string::npos) {
+                    std::string email = credstr.substr(0, sep);
+                    std::string token = credstr.substr(sep + 1);
+                    onsuccess(email.c_str(), token.c_str());
+                    return;
+                }
+            }
 
-        int pid;
-        if (!(pid = fork())) {
-            signal(SIGPIPE, SIG_IGN);
-            auto argvc = convertToC(args);
-            dup2(pipes[PIPE_STDOUT][PIPE_WRITE], STDOUT_FILENO);
-            dup2(pipes[PIPE_STDERR][PIPE_WRITE], STDERR_FILENO);
-            dup2(pipes[PIPE_STDIN][PIPE_READ], STDIN_FILENO);
-            close(pipes[PIPE_STDIN][PIPE_WRITE]);
-            close(pipes[PIPE_STDOUT][PIPE_WRITE]);
-            close(pipes[PIPE_STDERR][PIPE_WRITE]);
-            close(pipes[PIPE_STDIN][PIPE_READ]);
-            close(pipes[PIPE_STDOUT][PIPE_READ]);
-            close(pipes[PIPE_STDERR][PIPE_READ]);
-            int r = execvp(argvc[0], (char**) argvc.data());
-            printf("Show: execvp() error %i %s", r, strerror(errno));
-            close(STDOUT_FILENO);
-            close(STDERR_FILENO);
-            close(STDIN_FILENO);
-            _exit(r);
+            onfailure(("Failed to parse Google credentials from helper output" + std::to_string(status) + " stdout: " + outputStdOut + " stderr: " + outputStdErr).data());
         } else {
-            close(pipes[PIPE_STDIN][PIPE_WRITE]);
-            close(pipes[PIPE_STDIN][PIPE_READ]);
-
-            close(pipes[PIPE_STDOUT][PIPE_WRITE]);
-            close(pipes[PIPE_STDERR][PIPE_WRITE]);
-
-            std::string outputStdOut;
-            std::string outputStdErr;
-            ssize_t r;
-            while ((r = read(pipes[PIPE_STDOUT][PIPE_READ], ret, 1024)) > 0)
-                outputStdOut += std::string(ret, (size_t) r);
-            while ((r = read(pipes[PIPE_STDERR][PIPE_READ], ret, 1024)) > 0)
-                outputStdErr += std::string(ret, (size_t) r);
-
-            close(pipes[PIPE_STDOUT][PIPE_READ]);
-            close(pipes[PIPE_STDERR][PIPE_READ]);
-
-            int status;
-            while(true) {
-                int err = waitpid(pid, &status, 0);
-                if(err == -1) {
-                    if(errno == EINTR) {
-                        continue;
-                    }
-                    onfailure(("Failed to wait for Google credentials process: " + std::string(strerror(errno))).data());
-                    return;
-                }
-                if(WIFSIGNALED(status)) {
-                    onfailure(("Google credentials process terminated by signal " + std::to_string(WTERMSIG(status))).data());
-                    return;
-                }
-                if(!WIFEXITED(status)) {
-                    onfailure("Google credentials process did not exit normally");
-                    return;
-                }
-                break;
-            }
-
-            status = WEXITSTATUS(status);
-
-            if (status == 0) {
-                Log::info("Launcher", "Obtained Google credentials from helper"); 
-                size_t creds = outputStdErr.find("CRED=");
-                if(creds != std::string::npos) {
-                    std::string credstr = outputStdErr.substr(creds + 5);
-                    size_t newline = credstr.find('\n');
-                    if(newline != std::string::npos) {
-                        credstr = credstr.substr(0, newline);
-                    }
-                    size_t sep = credstr.find(':');
-                    if(sep != std::string::npos) {
-                        std::string email = credstr.substr(0, sep);
-                        std::string token = credstr.substr(sep + 1);
-                        onsuccess({email.c_str(), token.c_str()});
-                        return;
-                    }
-                }
-
-                //onsuccess({"user@example.com", "token123"});
-                onfailure(("Failed to parse Google credentials from helper output" + std::to_string(status) + " stdout: " + outputStdOut + " stderr: " + outputStdErr).data());
-            } else {
-                onfailure(("Failed to get Google credentials exit code " + std::to_string(status) + " stdout: " + outputStdOut + " stderr: " + outputStdErr).data());
-            }
+            onfailure(("Failed to get Google credentials exit code " + std::to_string(status) + " stdout: " + outputStdOut + " stderr: " + outputStdErr).data());
         }
     } else {
         Log::error("Launcher", "Google credentials requested from unknown caller");
         onfailure("Unknown caller");
     }
 }
+
+#ifdef _WIN32
+static void requestGoogleCredentials(void (*onsuccess)(const char* email, const char* token), void (*onfailure)(const char* error)) {
+    requestGoogleCredentialsImpl(__builtin_return_address(0), onsuccess, onfailure);
+}
+#else
+__attribute__((noinline)) static void requestGoogleCredentials(void (*onsuccess)(GoogleCredentials creds), void (*onfailure)(const char* error)) {
+    requestGoogleCredentialsImpl(__builtin_return_address(0), [onsuccess](const char* email, const char* token) { onsuccess({email, token}); }, onfailure);
+}
+#endif
+#ifdef _WIN32
+static void SHIM_MS_ABI winModCallbackDispatch(shim::abi::stub_ctx* c, void* rp) {
+    auto* r = static_cast<shim::abi::ms_regs*>(rp);
+    auto fn = reinterpret_cast<uint64_t (SHIM_SYSV_ABI *)(JNIEnv*, jobject, jvalue*)>(c->target);
+    r->ret_gp = fn((JNIEnv*) r->gp[0], (jobject) r->gp[1], (jvalue*) r->gp[2]);
+}
+#endif
 template<bool isStatic, bool isGetter, bool isSetter, typename T> struct ModHandle;
 template<typename T> struct ModHandle<true, false, false, T> : public jnivm::MethodHandle {
 public:
@@ -386,25 +549,38 @@ bool createModFunction(const std::shared_ptr<jnivm::Method>& method, const char 
     return true;
 }
 
+#ifdef _WIN32
+static void SHIM_MS_ABI winMcpeLog(LogLevel level, const char* tag, const char* fmt, shim::abi::sysv_va* ap) {
+    char buf[2048];
+    int n = shim::winva::vsnprintf(buf, sizeof(buf), fmt, ap);
+    if(n < 0)
+        buf[0] = '\0';
+    Log::log(level, tag, "%s", buf);
+}
+#endif
+
 std::unordered_map<std::string, void*> MinecraftUtils::getApi() {
     std::unordered_map<std::string, void*> syms;
     // Deprecated use android liblog
-#if !(defined(__APPLE__) && defined(__aarch64__))
+#ifdef _WIN32
+    syms["mcpelauncher_log"] = shim::abi::va_wrap(winMcpeLog);
+    syms["mcpelauncher_vlog"] = shim::abi::wrap_fwd(winMcpeLog);
+#elif !(defined(__APPLE__) && defined(__aarch64__))
     syms["mcpelauncher_log"] = (void*)Log::log;
     syms["mcpelauncher_vlog"] = (void*)Log::vlog;
 #endif
 
-    syms["mcpelauncher_preinithook2"] = (void*)(void (*)(const char*, void*, void*, void (*)(void*, void*)))[](const char* name, void* sym, void* user, void (*callback)(void*, void*)) {
+    syms["mcpelauncher_preinithook2"] = HOSTFN (void (*)(const char*, void*, void*, void (*)(void*, void*)))[](const char* name, void* sym, void* user, void (*callback)(void*, void*)) {
         preinitHooks[name] = {sym, user, callback};
     };
-    syms["mcpelauncher_preinithook"] = (void*)(void (*)(const char*, void*, void**))[](const char* name, void* sym, void** orig) {
-        auto&& def = [](void* user, void* orig) {
+    syms["mcpelauncher_preinithook"] = HOSTFN (void (*)(const char*, void*, void**))[](const char* name, void* sym, void** orig) {
+        void (*def)(void*, void*) = [](void* user, void* orig) {
             *(void**)user = orig;
         };
         preinitHooks[name] = {sym, orig, orig ? def : nullptr};
     };
 
-    syms["mcpelauncher_hook"] = (void*)(void* (*)(void*, void*, void**))[](void* sym, void* hook, void** orig) {
+    syms["mcpelauncher_hook"] = HOSTFN (void* (*)(void*, void*, void**))[](void* sym, void* hook, void** orig) {
         Dl_info i;
         if(!linker::dladdr(sym, &i)) {
             Log::error("Hook", "Failed to resolve hook for symbol %lx", (long unsigned)sym);
@@ -418,20 +594,20 @@ std::unordered_map<std::string, void*> MinecraftUtils::getApi() {
         return (void*)ret;
     };
 
-    syms["mcpelauncher_hook2"] = (void*)(void* (*)(void*, const char*, void*, void**))
+    syms["mcpelauncher_hook2"] = HOSTFN (void* (*)(void*, const char*, void*, void**))
         [](void* lib, const char* sym, void* hook, void** orig) {
         return (void*)HookManager::instance.createHook(lib, sym, hook, orig);
     };
-    syms["mcpelauncher_hook2_add_library"] = (void*)(void (*)(void*))[](void* lib) {
+    syms["mcpelauncher_hook2_add_library"] = HOSTFN (void (*)(void*))[](void* lib) {
         HookManager::instance.addLibrary(lib);
     };
-    syms["mcpelauncher_hook2_remove_library"] = (void*)(void (*)(void*))[](void* lib) {
+    syms["mcpelauncher_hook2_remove_library"] = HOSTFN (void (*)(void*))[](void* lib) {
         HookManager::instance.removeLibrary(lib);
     };
-    syms["mcpelauncher_hook2_delete"] = (void*)(void (*)(void*))[](void* hook) {
+    syms["mcpelauncher_hook2_delete"] = HOSTFN (void (*)(void*))[](void* hook) {
         HookManager::instance.deleteHook((HookManager::HookInstance*)hook);
     };
-    syms["mcpelauncher_hook2_apply"] = (void*)(void (*)())[]() {
+    syms["mcpelauncher_hook2_apply"] = HOSTFN (void (*)())[]() {
         HookManager::instance.applyHooks();
     };
 #if defined(__APPLE__) && defined(__aarch64__)
@@ -443,36 +619,36 @@ std::unordered_map<std::string, void*> MinecraftUtils::getApi() {
         return ret;
     };
 #else
-    syms["mcpelauncher_patch"] = (void*)+[](void* address, void* data, size_t size) -> void* {
+    syms["mcpelauncher_patch"] = HOSTFN +[](void* address, void* data, size_t size) -> void* {
         return memcpy(address, data, size);
     };
 #endif
-    syms["mcpelauncher_host_dlopen"] = (void*)dlopen;
-    syms["mcpelauncher_host_dlsym"] = (void*)dlsym;
-    syms["mcpelauncher_host_dlclose"] = (void*)dlclose;
-    syms["mcpelauncher_relocate"] = (void*)+[](void* handle, const char* name, void* hook) {
+    syms["mcpelauncher_host_dlopen"] = HOSTFN dlopen;
+    syms["mcpelauncher_host_dlsym"] = HOSTFN dlsym;
+    syms["mcpelauncher_host_dlclose"] = HOSTFN dlclose;
+    syms["mcpelauncher_relocate"] = HOSTFN +[](void* handle, const char* name, void* hook) {
         linker::relocate(handle, {{name, hook}});
     };
     struct hook_entry {
         const char* name;
         void* hook;
     };
-    syms["mcpelauncher_relocate2"] = (void*)+[](void* handle, size_t count, hook_entry* entries) {
+    syms["mcpelauncher_relocate2"] = HOSTFN +[](void* handle, size_t count, hook_entry* entries) {
         std::unordered_map<std::string, void*> ventries;
         for(size_t i = 0; i < count; i++) {
             ventries[entries[i].name] = entries[i].hook;
         }
         linker::relocate(handle, ventries);
     };
-    syms["mcpelauncher_load_library"] = (void*)+[](const char* name, size_t count, hook_entry* entries) {
+    syms["mcpelauncher_load_library"] = HOSTFN +[](const char* name, size_t count, hook_entry* entries) {
         std::unordered_map<std::string, void*> ventries;
         for(size_t i = 0; i < count; i++) {
             ventries[entries[i].name] = entries[i].hook;
         }
         linker::load_library(name, ventries);
     };
-    syms["mcpelauncher_unload_library"] = (void*)linker::unload_library;
-    syms["mcpelauncher_dlclose_unlocked"] = (void*)linker::dlclose_unlocked;
+    syms["mcpelauncher_unload_library"] = HOSTFN linker::unload_library;
+    syms["mcpelauncher_dlclose_unlocked"] = HOSTFN linker::dlclose_unlocked;
     syms["mcpelauncher_package_name"] = (void*)MinecraftVersion::package.c_str();
     syms["mcpelauncher_package_version_code"] = (void*)&MinecraftVersion::code;
     syms["mcpelauncher_package_version_major"] = (void*)&MinecraftVersion::major;
@@ -480,7 +656,7 @@ std::unordered_map<std::string, void*> MinecraftUtils::getApi() {
     syms["mcpelauncher_package_version_patch"] = (void*)&MinecraftVersion::patch;
     syms["mcpelauncher_package_version_revision"] = (void*)&MinecraftVersion::revision;
 
-    syms["mcpelauncher_request_google_credentials"] = (void*)requestGoogleCredentials;
+    syms["mcpelauncher_request_google_credentials"] = HOSTFN requestGoogleCredentials;
 
     // jnivm api to provide java class implementations from mods
 
@@ -495,7 +671,13 @@ std::unordered_map<std::string, void*> MinecraftUtils::getApi() {
     //     - type & 4 => getter
     //     - type & 8 => setter
 
-    syms["jnivm_register_method"] = (void*)+[](JNIEnv* env, jclass cl, int type, const char* name, const char* signature, jvalue (*cbk)(JNIEnv* env, jobject thiz, jvalue* values)) -> bool {
+    syms["jnivm_register_method"] = HOSTFN +[](JNIEnv* env, jclass cl, int type, const char* name, const char* signature,
+#ifdef _WIN32
+                                               void* rawcbk) -> bool {
+        auto cbk = (jvalue (*)(JNIEnv* env, jobject thiz, jvalue* values)) shim::abi::get_reverse_stub((void*) &winModCallbackDispatch, rawcbk);
+#else
+                                               jvalue (*cbk)(JNIEnv* env, jobject thiz, jvalue* values)) -> bool {
+#endif
         auto c = (jnivm::Class*)cl;
         auto isStatic = (type & 1) != 0;
         std::shared_ptr<jnivm::Method> method;
@@ -628,14 +810,14 @@ void* MinecraftUtils::loadMinecraftLib(void* showMousePointerCallback, void* hid
 
     static void* fmod = nullptr;
     // Temporary feature flag to disable native fmod patching
-    if(!fmod && ReadEnvFlag("MCPELAUNCHER_PATCH_FMOD", true)) {
+    if(!fmod && ReadEnvFlag("MCPELAUNCHER_PATCH_FMOD", kPatchFmodDefault)) {
         fmod = linker::dlopen("libfmod.so", 0);
     }
     if(fmod) {
         if(linker::get_library_base(fmod)) {
             if(FmodUtils::setup(fmod)) {
-                hooks.emplace_back(mcpelauncher_hook_t{"_ZN4FMOD6System4initEijPv", reinterpret_cast<void*>(&FmodUtils::initHook)});
-                hooks.emplace_back(mcpelauncher_hook_t{"_ZN4FMOD6System9setOutputE15FMOD_OUTPUTTYPE", (void*)+[]() {
+                hooks.emplace_back(mcpelauncher_hook_t{"_ZN4FMOD6System4initEijPv", HOSTFN &FmodUtils::initHook});
+                hooks.emplace_back(mcpelauncher_hook_t{"_ZN4FMOD6System9setOutputE15FMOD_OUTPUTTYPE", HOSTFN +[]() {
                                                            // stub to make the game use aaudio
                                                        }});
             }
@@ -663,7 +845,7 @@ void* MinecraftUtils::loadMinecraftLib(void* showMousePointerCallback, void* hid
         hooks.emplace_back(mcpelauncher_hook_t{"_ZN3rtc11freeifaddrsEP7ifaddrs", bfreeifaddrs});
     }
     if(ReadEnvFlag("MCPELAUNCHER_DISABLE_TELEMETRY", false)) {
-        hooks.emplace_back(mcpelauncher_hook_t{"_ZN9Microsoft12Applications6Events19TelemetrySystemBase5startEv", (void*)+[]() {
+        hooks.emplace_back(mcpelauncher_hook_t{"_ZN9Microsoft12Applications6Events19TelemetrySystemBase5startEv", HOSTFN +[]() {
             Log::error("MinecraftUtils", "TelemetrySystemBase::start");
         }});
     } else if(pairipcore) {
@@ -1005,6 +1187,10 @@ size_t MinecraftUtils::getLibraryBase(void* handle) {
 }
 
 void MinecraftUtils::setupGLES2Symbols(void* (*resolver)(const char*)) {
+#ifdef _WIN32
+    (void) resolver;
+    throw std::runtime_error("GLES2 symbol wrappers are not implemented on Windows");
+#endif
     int i = 0;
     std::unordered_map<std::string, void*> syms;
     while(true) {

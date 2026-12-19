@@ -1,6 +1,11 @@
 #include <mcpelauncher/hybris_utils.h>
 #include <mcpelauncher/linker.h>
 #include <log.h>
+#ifdef _WIN32
+#include <libc_shim_abi.h>
+#include <cstdarg>
+#include "../../libc-shim/src/win32/va.h"
+#endif
 
 enum class AndroidLogPriority {
     ANDROID_LOG_UNKNOWN = 0,
@@ -51,6 +56,39 @@ static void __android_log_assert(const char* cond, const char* tag, const char* 
     abort();
 }
 
+#ifdef _WIN32
+static void SHIM_MS_ABI win_log_format(int prio, const char *tag, const char *fmt, shim::abi::sysv_va *ap) {
+    char buf[2048];
+    int n = shim::winva::vsnprintf(buf, sizeof(buf), fmt, ap);
+    if (n < 0)
+        buf[0] = '\0';
+    Log::log(convertAndroidLogLevel(prio), tag, "%s", buf);
+}
+static void SHIM_MS_ABI win_log_write(int prio, const char *tag, const char *text) {
+    Log::log(convertAndroidLogLevel(prio), tag, "%s", text);
+}
+static void SHIM_MS_ABI win_log_assert(const char *cond, const char *tag, const char *fmt, shim::abi::sysv_va *ap) {
+    if (fmt) {
+        char buf[2048];
+        int n = shim::winva::vsnprintf(buf, sizeof(buf), fmt, ap);
+        if (n < 0)
+            buf[0] = '\0';
+        Log::log(LogLevel::LOG_ERROR, tag, "%s", buf);
+    } else {
+        Log::log(LogLevel::LOG_ERROR, tag, "Assertion failed: %s", cond);
+    }
+    abort();
+}
+
+void HybrisUtils::hookAndroidLog() {
+    linker::load_library("liblog.so", {
+        {"__android_log_print", shim::abi::va_wrap(win_log_format)},
+        {"__android_log_vprint", shim::abi::wrap_fwd(win_log_format)},
+        {"__android_log_write", shim::abi::wrap_fwd(win_log_write)},
+        {"__android_log_assert", shim::abi::va_wrap(win_log_assert)},
+    });
+}
+#else
 void HybrisUtils::hookAndroidLog() {
     linker::load_library("liblog.so", {
         {"__android_log_print", (void*) __android_log_print},
@@ -59,3 +97,4 @@ void HybrisUtils::hookAndroidLog() {
         {"__android_log_assert", (void*) __android_log_assert},
     });
 }
+#endif
