@@ -583,7 +583,7 @@ std::unordered_map<std::string, void*> MinecraftUtils::getApi() {
     syms["mcpelauncher_hook"] = HOSTFN (void* (*)(void*, void*, void**))[](void* sym, void* hook, void** orig) {
         Dl_info i;
         if(!linker::dladdr(sym, &i)) {
-            Log::error("Hook", "Failed to resolve hook for symbol %lx", (long unsigned)sym);
+            Log::error("Hook", "Failed to resolve hook for symbol %llx", (unsigned long long)(uintptr_t)sym);
             return (void*)nullptr;
         }
         void* handle = linker::dlopen(i.dli_fname, 0);
