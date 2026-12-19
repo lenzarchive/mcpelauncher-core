@@ -571,6 +571,10 @@ std::unordered_map<std::string, void*> MinecraftUtils::getApi() {
     syms["mcpelauncher_vlog"] = (void*)Log::vlog;
 #endif
 
+#ifdef _WIN32
+    syms["dl_iterate_phdr"] = shim::abi::wrap_fwd(&__loader_dl_iterate_phdr);
+#endif
+
     syms["mcpelauncher_preinithook2"] = HOSTFN (void (*)(const char*, void*, void*, void (*)(void*, void*)))[](const char* name, void* sym, void* user, void (*callback)(void*, void*)) {
         preinitHooks[name] = {sym, user, callback};
     };
