@@ -634,9 +634,15 @@ std::unordered_map<std::string, void*> MinecraftUtils::getApi() {
         return memcpy(address, data, size);
     };
 #endif
+#ifdef _WIN32
+    syms["mcpelauncher_host_dlopen"] = HOSTFN +[](const char* name, int) -> void* { return (void*)LoadLibraryA(name); };
+    syms["mcpelauncher_host_dlsym"] = HOSTFN +[](void* handle, const char* name) -> void* { return (void*)GetProcAddress((HMODULE)handle, name); };
+    syms["mcpelauncher_host_dlclose"] = HOSTFN +[](void* handle) -> int { return FreeLibrary((HMODULE)handle) ? 0 : -1; };
+#else
     syms["mcpelauncher_host_dlopen"] = HOSTFN dlopen;
     syms["mcpelauncher_host_dlsym"] = HOSTFN dlsym;
     syms["mcpelauncher_host_dlclose"] = HOSTFN dlclose;
+#endif
     syms["mcpelauncher_relocate"] = HOSTFN +[](void* handle, const char* name, void* hook) {
         linker::relocate(handle, {{name, hook}});
     };
