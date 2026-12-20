@@ -75,18 +75,111 @@ long CrashHandler::unhandledFilter(void* p) {
 static void* patchedFsPrefix[256];
 static std::atomic<int> patchedFsPrefixCount{0};
 
+static bool readableRange(const void* p, size_t n) {
+    MEMORY_BASIC_INFORMATION mi;
+    if (!p || !VirtualQuery(p, &mi, sizeof(mi)))
+        return false;
+    if (mi.State != MEM_COMMIT || (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+        return false;
+    return (const char*) p + n <= (const char*) mi.BaseAddress + mi.RegionSize;
+}
+
+static char* putStr(char* o, const char* s) {
+    while (*s)
+        *o++ = *s++;
+    return o;
+}
+
+static char* putHex(char* o, unsigned long long v, int digits = 16) {
+    for (int i = (digits - 1) * 4; i >= 0; i -= 4)
+        *o++ = "0123456789abcdef"[(v >> i) & 15];
+    return o;
+}
+
+static char* putKV(char* o, const char* k, unsigned long long v) {
+    o = putStr(o, k);
+    o = putStr(o, "=0x");
+    o = putHex(o, v);
+    *o++ = ' ';
+    return o;
+}
+
+static void rawDump(EXCEPTION_POINTERS* ep) {
+    static std::atomic<int> done{0};
+    if (done.exchange(1))
+        return;
+    char b[6144];
+    char* o = b;
+    CONTEXT* c = ep->ContextRecord;
+    EXCEPTION_RECORD* r = ep->ExceptionRecord;
+    o = putStr(o, "CRASHDUMP ");
+    o = putKV(o, "code", r->ExceptionCode);
+    o = putKV(o, "rip", c->Rip);
+    o = putKV(o, "kind", r->NumberParameters > 0 ? r->ExceptionInformation[0] : 0);
+    o = putKV(o, "addr", r->NumberParameters > 1 ? r->ExceptionInformation[1] : 0);
+    *o++ = '\n';
+    o = putStr(o, "REGS ");
+    o = putKV(o, "rax", c->Rax);
+    o = putKV(o, "rbx", c->Rbx);
+    o = putKV(o, "rcx", c->Rcx);
+    o = putKV(o, "rdx", c->Rdx);
+    o = putKV(o, "rsi", c->Rsi);
+    o = putKV(o, "rdi", c->Rdi);
+    o = putKV(o, "rbp", c->Rbp);
+    o = putKV(o, "rsp", c->Rsp);
+    o = putKV(o, "r8", c->R8);
+    o = putKV(o, "r9", c->R9);
+    o = putKV(o, "r10", c->R10);
+    o = putKV(o, "r11", c->R11);
+    o = putKV(o, "r12", c->R12);
+    o = putKV(o, "r13", c->R13);
+    o = putKV(o, "r14", c->R14);
+    o = putKV(o, "r15", c->R15);
+    *o++ = '\n';
+    const unsigned char* ip = (const unsigned char*) c->Rip;
+    if (readableRange(ip, 16)) {
+        o = putStr(o, "RIPBYTES ");
+        for (int i = 0; i < 16; i++) {
+            o = putHex(o, ip[i], 2);
+            *o++ = ' ';
+        }
+        *o++ = '\n';
+    }
+    const unsigned long long* sp = (const unsigned long long*) c->Rsp;
+    for (int i = 0; i < 96; i++) {
+        if (!readableRange(sp + i, 8))
+            break;
+        if (i % 4 == 0) {
+            o = putStr(o, "STK +0x");
+            o = putHex(o, (unsigned long long) i * 8, 4);
+            o = putStr(o, ":");
+        }
+        *o++ = ' ';
+        o = putHex(o, sp[i]);
+        if (i % 4 == 3)
+            *o++ = '\n';
+    }
+    *o++ = '\n';
+    DWORD w;
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), b, (DWORD) (o - b), &w, nullptr);
+}
+
+static bool isFatalCode(DWORD code) {
+    return code == 0xC0000005 || code == 0xC000001D || code == 0xC00000FD || code == 0xC0000094 || code == 0xC0000096;
+}
+
 long CrashHandler::vectoredFilter(void* p) {
     auto ep = (EXCEPTION_POINTERS*) p;
     DWORD code = ep->ExceptionRecord->ExceptionCode;
     unsigned char* ip = (unsigned char*) ep->ContextRecord->Rip;
     if (code == EXCEPTION_BREAKPOINT) {
-        if (ip != nullptr && *ip == 0xCC) {
+        if (readableRange(ip, 1) && *ip == 0xCC) {
             ep->ContextRecord->Rip += 1;
             return EXCEPTION_CONTINUE_EXECUTION;
         }
         return EXCEPTION_CONTINUE_SEARCH;
     }
-    if (code == EXCEPTION_ACCESS_VIOLATION && ip != nullptr) {
+    if (code == EXCEPTION_ACCESS_VIOLATION && readableRange(ip, 1)) {
         if (*ip == 0x64) {
             DWORD old;
             if (!VirtualProtect(ip, 1, PAGE_EXECUTE_READWRITE, &old))
@@ -106,6 +199,8 @@ long CrashHandler::vectoredFilter(void* p) {
                     return EXCEPTION_CONTINUE_EXECUTION;
         }
     }
+    if (isFatalCode(code))
+        rawDump(ep);
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
