@@ -50,5 +50,16 @@ double callSysvFp(void *fn, const SysvArgs &a);
 void SHIM_MS_ABI nativeDispatch(shim::abi::stub_ctx *c, void *rp);
 jint callJniOnLoad(void *fn, JavaVM *realVm);
 void *wrapJniSymbol(const char *name, void *sym);
+void *wrapNativeMethod(void *fn, const char *signature);
+
+template <typename T> inline uint64_t guestArg(T *p) { return reinterpret_cast<uint64_t>(p); }
+template <typename T> inline uint64_t guestArg(T v) { return static_cast<uint64_t>(v); }
+
+template <typename... A> inline uint64_t callGuest(void *fn, A... args) {
+    SysvArgs s;
+    int unused[] = {0, (s.pushGp(guestArg(args)), 0)...};
+    (void)unused;
+    return callSysvInt(fn, s);
+}
 
 }

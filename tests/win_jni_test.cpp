@@ -80,5 +80,12 @@ int main(){
     chk(unloadCalls==1,"jni onunload wrapped");
     chk(wrapJniSymbol("Other",(void*)onload)==(void*)onload&&wrapJniSymbol("JNI_OnLoad",nullptr)==nullptr,"other symbols untouched");
   }
+  chk(wrapNativeMethod((void*)natv,"()V")==(void*)natv&&wrapNativeMethod(nullptr,"()V")==nullptr&&wrapNativeMethod((void*)natv,"bad")==(void*)natv,"wrapNativeMethod passthrough");
+  {
+    int tag=0;
+    chk(callGuest((void*)sum8,1,2,3,4,5,6,7,8)==(uint64_t)sum8(1,2,3,4,5,6,7,8),"callGuest ints");
+    chk(callGuest((void*)onload,(JavaVM*)&tag,0)==0x10006&&seenVm==&tag,"callGuest pointer");
+    chk(callGuest((void*)sum8,-1,0,0,0,0,0,0,0)==(uint64_t)sum8(-1,0,0,0,0,0,0,0),"callGuest negative int");
+  }
   printf("%s fails=%d\n",fails?"TESTFAIL":"TESTOK",fails); return fails;
 }

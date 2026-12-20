@@ -384,6 +384,20 @@ void onUnloadTrampoline(JavaVM *vm, void *) {
 
 }
 
+void *wrapNativeMethod(void *fn, const char *signature) {
+    if (fn == nullptr || signature == nullptr)
+        return fn;
+    auto ctx = std::unique_ptr<NativeCtx>(new NativeCtx{fn, std::string(), 'V'});
+    if (!parseNativeSignature(signature, ctx->kinds, ctx->ret))
+        return fn;
+    void *stub = makeNativeStub(ctx.get());
+    if (stub == nullptr)
+        return fn;
+    std::lock_guard<std::mutex> lock(wrapMutex);
+    nativeContexts.push_back(std::move(ctx));
+    return stub;
+}
+
 void *wrapJniSymbol(const char *name, void *sym) {
     if (name == nullptr || sym == nullptr)
         return sym;
