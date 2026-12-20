@@ -18,6 +18,9 @@ static jint SHIM_SYSV_ABI nat(JNIEnv* env, jobject thiz, jint a, jdouble d, jflo
 static jfloat SHIM_SYSV_ABI natf(JNIEnv*, jobject, jfloat a, jfloat b){ return a*b; }
 static jdouble SHIM_SYSV_ABI natd(JNIEnv*, jobject, jint a, jdouble b){ return a+b; }
 static void SHIM_SYSV_ABI natv(JNIEnv*, jobject){ }
+static void* seenVm; static uint64_t seenReserved=7; static int unloadCalls;
+static jint SHIM_SYSV_ABI onload(JavaVM* vm, void* reserved){ seenVm=vm; seenReserved=(uint64_t)reserved; return 0x10006; }
+static void SHIM_SYSV_ABI onunload(JavaVM* vm, void* reserved){ unloadCalls += (vm==seenVm && reserved==nullptr); }
 int main(){
   int fails=0;
   auto chk=[&](bool ok,const char* n){ printf("%s %s\n", ok?"TESTOK":"TESTFAIL", n); fflush(stdout); if(!ok) fails++; };
@@ -65,6 +68,17 @@ int main(){
   {
     NativeCtx ctx{(void*)natv,"",'V'}; shim::abi::stub_ctx sc{nullptr,&ctx};
     shim::abi::ms_regs r{}; r.gp[0]=(uint64_t)gEnv; nativeDispatch(&sc,&r); chk(true,"native dispatch void");
+  }
+  {
+    static const JNIInvokeInterface fakeVmTable{};
+    static JavaVM fakeVm; fakeVm.functions=&fakeVmTable;
+    JavaVM* wvm=wrapVm(&fakeVm);
+    auto ol=(jint(*)(JavaVM*,void*))wrapJniSymbol("JNI_OnLoad",(void*)onload);
+    chk(ol!=(void*)onload&&ol(&fakeVm,nullptr)==0x10006&&seenVm==wvm&&seenVm!=&fakeVm&&seenReserved==0,"jni onload wrapped");
+    auto ou=(void(*)(JavaVM*,void*))wrapJniSymbol("JNI_OnUnload_x",(void*)onunload);
+    ou(&fakeVm,nullptr);
+    chk(unloadCalls==1,"jni onunload wrapped");
+    chk(wrapJniSymbol("Other",(void*)onload)==(void*)onload&&wrapJniSymbol("JNI_OnLoad",nullptr)==nullptr,"other symbols untouched");
   }
   printf("%s fails=%d\n",fails?"TESTFAIL":"TESTOK",fails); return fails;
 }

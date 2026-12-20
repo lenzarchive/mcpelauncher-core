@@ -366,4 +366,36 @@ jint callJniOnLoad(void *fn, JavaVM *realVm) {
     return static_cast<jint>(callSysvInt(fn, a));
 }
 
+namespace {
+
+void *pendingOnLoad = nullptr;
+void *pendingOnUnload = nullptr;
+
+jint onLoadTrampoline(JavaVM *vm, void *) {
+    return callJniOnLoad(pendingOnLoad, vm);
+}
+
+void onUnloadTrampoline(JavaVM *vm, void *) {
+    SysvArgs a;
+    a.pushGp(reinterpret_cast<uint64_t>(wrapVm(vm)));
+    a.pushGp(0);
+    callSysvInt(pendingOnUnload, a);
+}
+
+}
+
+void *wrapJniSymbol(const char *name, void *sym) {
+    if (name == nullptr || sym == nullptr)
+        return sym;
+    if (std::strncmp(name, "JNI_OnLoad", 10) == 0) {
+        pendingOnLoad = sym;
+        return reinterpret_cast<void *>(&onLoadTrampoline);
+    }
+    if (std::strncmp(name, "JNI_OnUnload", 12) == 0) {
+        pendingOnUnload = sym;
+        return reinterpret_cast<void *>(&onUnloadTrampoline);
+    }
+    return sym;
+}
+
 }

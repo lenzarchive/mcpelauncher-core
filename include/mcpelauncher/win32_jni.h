@@ -49,5 +49,6 @@ uint64_t callSysvInt(void *fn, const SysvArgs &a);
 double callSysvFp(void *fn, const SysvArgs &a);
 void SHIM_MS_ABI nativeDispatch(shim::abi::stub_ctx *c, void *rp);
 jint callJniOnLoad(void *fn, JavaVM *realVm);
+void *wrapJniSymbol(const char *name, void *sym);
 
 }
