@@ -1,5 +1,6 @@
 #include <mcpelauncher/win32_jni.h>
 
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -215,6 +216,8 @@ R SHIM_MS_ABI callNonvirtual(JNIEnv *env, jobject obj, jclass cl, jmethodID mid,
 template <typename R, typename J, R (*JNINativeInterface::*F)(JNIEnv *, jclass, jmethodID, J)>
 R SHIM_MS_ABI callStatic(JNIEnv *env, jclass cl, jmethodID mid, sysv_va *ap) {
     auto *we = reinterpret_cast<WinEnv *>(env);
+    auto *m = reinterpret_cast<jnivm::Method *>(mid);
+    std::fprintf(stderr, "JNISTATIC %s %s\n", m ? m->name.c_str() : "(null)", m ? m->signature.c_str() : "");
     auto v = argsFor(mid, ap);
     return (we->real->functions->*F)(we->real, cl, mid, v.data());
 }
