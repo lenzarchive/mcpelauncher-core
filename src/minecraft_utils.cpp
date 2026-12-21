@@ -866,7 +866,12 @@ void* MinecraftUtils::loadMinecraftLib(void* showMousePointerCallback, void* hid
             Log::error("MinecraftUtils", "TelemetrySystemBase::start");
         }});
     } else if(pairipcore) {
-        auto sqlite3 = linker::dlopen(PathHelper::findDataFile("lib/" + std::string(PathHelper::getAbiDir()) + "/libsqliteX.so").c_str(), 0);
+        void* sqlite3 = nullptr;
+        try {
+            sqlite3 = linker::dlopen(PathHelper::findDataFile("lib/" + std::string(PathHelper::getAbiDir()) + "/libsqliteX.so").c_str(), 0);
+        } catch(std::exception const& e) {
+            Log::warn("MinecraftUtils", "%s", e.what());
+        }
         const char* sqlite3_symbols[] = {
             "sqlite3_release_memory",
             "sqlite3_vtab_in_next",
