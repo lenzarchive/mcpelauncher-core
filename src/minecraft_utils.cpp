@@ -578,7 +578,13 @@ std::unordered_map<std::string, void*> MinecraftUtils::getApi() {
 #endif
 
 #ifdef _WIN32
-    syms["dl_iterate_phdr"] = shim::abi::wrap_fwd(&__loader_dl_iterate_phdr);
+    syms["dl_iterate_phdr"] = shim::abi::wrap_fwd(+[](void* cb, void* d) -> int {
+        std::pair<void*, void*> guest{cb, d};
+        return __loader_dl_iterate_phdr(+[](dl_phdr_info* i, size_t n, void* p) -> int {
+            auto g = static_cast<std::pair<void*, void*>*>(p);
+            return reinterpret_cast<int(SHIM_SYSV_ABI*)(dl_phdr_info*, size_t, void*)>(g->first)(i, n, g->second);
+        }, &guest);
+    });
 #endif
 
     syms["mcpelauncher_preinithook2"] = HOSTFN (void (*)(const char*, void*, void*, void (*)(void*, void*)))[](const char* name, void* sym, void* user, void (*callback)(void*, void*)) {
