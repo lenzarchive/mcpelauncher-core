@@ -1210,16 +1210,7 @@ void MinecraftUtils::setupGLES2Symbols(void* (*resolver)(const char*)) {
         const char* sym = glesv2_symbols[i];
         if(sym == nullptr)
             break;
-#ifdef _WIN32
-        void* host = resolver(sym);
-        const char* sig = win32gl::signatureFor(sym);
-        if(host != nullptr && sig == nullptr) {
-            Log::error("MinecraftUtils", "No ABI signature for GL function %s", sym);
-        }
-        syms[sym] = host != nullptr ? win32gl::wrapFunction(host, sig) : nullptr;
-#else
         syms[sym] = resolver(sym);
-#endif
         i++;
     }
     linker::load_library("libGLESv2.so", syms);
