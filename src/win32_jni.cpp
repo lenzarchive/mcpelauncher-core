@@ -217,8 +217,20 @@ template <typename R, typename J, R (*JNINativeInterface::*F)(JNIEnv *, jclass, 
 R SHIM_MS_ABI callStatic(JNIEnv *env, jclass cl, jmethodID mid, sysv_va *ap) {
     auto *we = reinterpret_cast<WinEnv *>(env);
     auto *m = reinterpret_cast<jnivm::Method *>(mid);
-    std::fprintf(stderr, "JNISTATIC %s %s\n", m ? m->name.c_str() : "(null)", m ? m->signature.c_str() : "");
     auto v = argsFor(mid, ap);
+    bool trace = m && m->name == "ReadConfigFile";
+    if (trace) {
+        std::fprintf(stderr, "JNITRACE mid=%p handle=%d\n", static_cast<void *>(m), m->nativehandle ? 1 : 0);
+        auto c = jnivm::JNITypes<std::shared_ptr<jnivm::Class>>::JNICast(jnivm::ENV::FromJNIEnv(we->real), cl);
+        if (c) {
+            std::fprintf(stderr, "JNITRACE class=%p %s\n", static_cast<void *>(c.get()), c->nativeprefix.c_str());
+            std::lock_guard<std::mutex> lock(c->mtx);
+            for (auto &&x : c->methods)
+                if (x->name == m->name)
+                    std::fprintf(stderr, "JNITRACE method=%p static=%d native=%d handle=%d %s\n", static_cast<void *>(x.get()), x->_static ? 1 : 0,
+                                 x->native ? 1 : 0, x->nativehandle ? 1 : 0, x->signature.c_str());
+        }
+    }
     return (we->real->functions->*F)(we->real, cl, mid, v.data());
 }
 
