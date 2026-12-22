@@ -18,6 +18,8 @@
 #include <stdexcept>
 #include <cstring>
 #include <cstdint>
+#include <string>
+#include <unordered_map>
 #if defined(__APPLE__) && defined(__aarch64__)
 #include <libkern/OSCacheControl.h>
 #include <pthread.h>
@@ -849,6 +851,23 @@ void* MinecraftUtils::loadMinecraftLib(void* showMousePointerCallback, void* hid
             fmod = nullptr;
         }
     }
+#ifdef _WIN32
+    // Repair PairIP-stripped PLT relocations (e.g. libPlayFabMultiplayer.so):
+    // register a callback that runs after each library is relocated (before
+    // constructors) and resolves stripped imports from the libc.so hook table.
+    {
+        static std::unordered_map<std::string, void*> libcSymbols;
+        libcSymbols = MinecraftUtils::getLibCSymbols();
+        shim::set_playfab_symbol_resolver([](const char* name) -> void* {
+            auto it = libcSymbols.find(name);
+            return it != libcSymbols.end() ? it->second : nullptr;
+        });
+        linker::set_library_relocated_callback([](const char* soname, const char* realpath,
+                                                  uintptr_t base, uintptr_t load_bias, size_t size) {
+            shim::mcpelauncher_on_library_loaded(soname, realpath, base, load_bias, size);
+        });
+    }
+#endif
     auto libc = linker::dlopen("libc.so", 0);
     // Detect Android Integrity Protection
     void* pairipcore = linker::dlopen("libpairipcore.so", 0);
