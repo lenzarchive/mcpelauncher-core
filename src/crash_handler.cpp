@@ -104,6 +104,26 @@ static char* putKV(char* o, const char* k, unsigned long long v) {
     return o;
 }
 
+static void dumpModule(unsigned long long addr) {
+    MEMORY_BASIC_INFORMATION mi;
+    char path[MAX_PATH];
+    if (!VirtualQuery((const void*) addr, &mi, sizeof(mi)) || mi.Type != MEM_IMAGE)
+        return;
+    DWORD len = GetModuleFileNameA((HMODULE) mi.AllocationBase, path, sizeof(path));
+    if (!len || len >= sizeof(path))
+        return;
+    char b[MAX_PATH + 64];
+    char* o = putStr(b, "MOD ");
+    o = putHex(o, addr);
+    *o++ = ' ';
+    o = putStr(o, path);
+    o = putStr(o, "+0x");
+    o = putHex(o, addr - (unsigned long long) mi.AllocationBase, 8);
+    *o++ = '\n';
+    DWORD w;
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), b, (DWORD) (o - b), &w, nullptr);
+}
+
 static void rawDump(EXCEPTION_POINTERS* ep) {
     static std::atomic<int> done{0};
     if (done.exchange(1))
@@ -170,26 +190,6 @@ static void rawDump(EXCEPTION_POINTERS* ep) {
         if (i % 4 == 3)
             *o++ = '\n';
     }
-    *o++ = '\n';
-    DWORD w;
-    WriteFile(GetStdHandle(STD_ERROR_HANDLE), b, (DWORD) (o - b), &w, nullptr);
-}
-
-static void dumpModule(unsigned long long addr) {
-    MEMORY_BASIC_INFORMATION mi;
-    char path[MAX_PATH];
-    if (!VirtualQuery((const void*) addr, &mi, sizeof(mi)) || mi.Type != MEM_IMAGE)
-        return;
-    DWORD len = GetModuleFileNameA((HMODULE) mi.AllocationBase, path, sizeof(path));
-    if (!len || len >= sizeof(path))
-        return;
-    char b[MAX_PATH + 64];
-    char* o = putStr(b, "MOD ");
-    o = putHex(o, addr);
-    *o++ = ' ';
-    o = putStr(o, path);
-    o = putStr(o, "+0x");
-    o = putHex(o, addr - (unsigned long long) mi.AllocationBase, 8);
     *o++ = '\n';
     DWORD w;
     WriteFile(GetStdHandle(STD_ERROR_HANDLE), b, (DWORD) (o - b), &w, nullptr);
