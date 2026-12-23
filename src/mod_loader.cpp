@@ -7,6 +7,15 @@
 #include <mcpelauncher/hook.h>
 #include <mcpelauncher/minecraft_utils.h>
 #include <fake-jni/fake-jni.h>
+#ifdef _WIN32
+#include <mcpelauncher/win32_jni.h>
+
+static void *modJniDlsym(void *handle, const char *name) {
+    return win32jni::wrapJniSymbol(name, linker::dlsym(handle, name));
+}
+#else
+#define modJniDlsym linker::dlsym
+#endif
 
 void* ModLoader::loadMod(std::string const& path, bool preinit) {
     android_dlextinfo extinfo = { 0 };
@@ -35,7 +44,7 @@ void* ModLoader::loadMod(std::string const& path, bool preinit) {
     // Always call this for preinit, and only call for init if preinit wasn't called before
     if(preinit || !mods[handle].preinit) {
         FakeJni::LocalFrame localFrame;
-        localFrame.getJniEnv().getVM().attachLibrary(path.c_str(), "", { linker::dlopen, linker::dlsym, linker::dlclose });
+        localFrame.getJniEnv().getVM().attachLibrary(path.c_str(), "", { linker::dlopen, modJniDlsym, linker::dlclose });
     }
 
     mods[handle].preinit |= preinit;
@@ -50,7 +59,11 @@ void* ModLoader::loadMod(std::string const& path, bool preinit) {
         Log::warn("ModLoader", "Mod %s does not have a %s function", path.c_str(), initname);
         return handle;
     }
+#ifdef _WIN32
+    win32jni::callGuest((void*) initFunc);
+#else
     initFunc();
+#endif
 
     return handle;
 }
@@ -111,7 +124,7 @@ void ModLoader::loadModsFromDirectory(std::string const& path, bool preinit) {
 
 std::vector<std::string> ModLoader::getModDependencies(std::string const& path) {
     ElfW(Ehdr) header;
-    FILE* file = fopen(path.c_str(), "r");
+    FILE* file = fopen(path.c_str(), "rb");
     if (file == nullptr) {
         Log::error("ModLoader", "getModDependencies: failed to open mod");
         return {};
