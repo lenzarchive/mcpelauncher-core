@@ -175,6 +175,29 @@ static void rawDump(EXCEPTION_POINTERS* ep) {
     WriteFile(GetStdHandle(STD_ERROR_HANDLE), b, (DWORD) (o - b), &w, nullptr);
 }
 
+static void dumpModule(unsigned long long addr) {
+    MEMORY_BASIC_INFORMATION mi;
+    char path[MAX_PATH];
+    if (!VirtualQuery((const void*) addr, &mi, sizeof(mi)) || mi.Type != MEM_IMAGE)
+        return;
+    DWORD len = GetModuleFileNameA((HMODULE) mi.AllocationBase, path, sizeof(path));
+    if (!len || len >= sizeof(path))
+        return;
+    char b[MAX_PATH + 64];
+    char* o = putStr(b, "MOD ");
+    o = putHex(o, addr);
+    *o++ = ' ';
+    o = putStr(o, path);
+    o = putStr(o, "+0x");
+    o = putHex(o, addr - (unsigned long long) mi.AllocationBase, 8);
+    *o++ = '\n';
+    DWORD w;
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), b, (DWORD) (o - b), &w, nullptr);
+    dumpModule(c->Rip);
+    for (int n = 0; n < 96 && readableRange(sp + n, 8); n++)
+        dumpModule(sp[n]);
+}
+
 static bool isFatalCode(DWORD code) {
     return code == 0xC0000005 || code == 0xC000001D || code == 0xC00000FD || code == 0xC0000094 || code == 0xC0000096;
 }
