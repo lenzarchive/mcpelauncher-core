@@ -136,6 +136,17 @@ static void rawDump(EXCEPTION_POINTERS* ep) {
     o = putKV(o, "r14", c->R14);
     o = putKV(o, "r15", c->R15);
     *o++ = '\n';
+    o = putKV(o, "tid", GetCurrentThreadId());
+    *o++ = '\n';
+    const unsigned long long* obj = (const unsigned long long*) c->Rbx;
+    if (readableRange(obj, 32)) {
+        o = putStr(o, "OBJRBX");
+        for (int i = 0; i < 4; i++) {
+            *o++ = ' ';
+            o = putHex(o, obj[i]);
+        }
+        *o++ = '\n';
+    }
     const unsigned char* ip = (const unsigned char*) c->Rip;
     if (readableRange(ip, 16)) {
         o = putStr(o, "RIPBYTES ");
