@@ -284,7 +284,18 @@ jint SHIM_MS_ABI vmGetEnv(JavaVM *vm, void **penv, jint version) {
     return rc;
 }
 
-#define JNI_SLOT(n) t.n = wrapSlot(t.n);
+template <auto F, typename Fn> struct EnvSlot;
+
+template <auto F, typename R, typename... A> struct EnvSlot<F, R (*)(JNIEnv *, A...)> {
+    static R SHIM_MS_ABI call(JNIEnv *env, A... args) {
+        auto *we = reinterpret_cast<WinEnv *>(env);
+        return (we->real->functions->*F)(we->real, args...);
+    }
+};
+
+#define JNI_SLOT(n) \
+    if (t.n != nullptr) \
+        t.n = wrapSlot(&EnvSlot<&JNINativeInterface::n, decltype(t.n)>::call);
 
 #define CALL_FAMILY(T, R)                                                                                                                            \
     t.Call##T##Method = reinterpret_cast<decltype(t.Call##T##Method)>(VA_STUB(&callInstance<R, jvalue *, &JNINativeInterface::Call##T##MethodA>));    \
