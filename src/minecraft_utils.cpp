@@ -11,6 +11,9 @@
 #include <minecraft/imported/fmod_symbols.h>
 #include <minecraft/imported/glesv2_symbols.h>
 #include <minecraft/imported/libz_symbols.h>
+#ifdef _WIN32
+#include <mcpelauncher/win32_jni.h>
+#endif
 #include <log.h>
 #include <FileUtil.h>
 #include <mcpelauncher/linker.h>
@@ -400,9 +403,9 @@ static void requestGoogleCredentialsImpl(const void* caller_addr, S onsuccess, F
                 }
             }
 
-            onfailure(("Failed to parse Google credentials from helper output" + std::to_string(status) + " stdout: " + outputStdOut + " stderr: " + outputStdErr).data());
+            onfailure("Failed to parse Google credentials from helper output");
         } else {
-            onfailure(("Failed to get Google credentials exit code " + std::to_string(status) + " stdout: " + outputStdOut + " stderr: " + outputStdErr).data());
+            onfailure(("Failed to get Google credentials exit code " + std::to_string(status)).data());
         }
     } else {
         Log::error("Launcher", "Google credentials requested from unknown caller");
@@ -426,7 +429,7 @@ __attribute__((noinline)) static void requestGoogleCredentials(void (*onsuccess)
 static void SHIM_MS_ABI winModCallbackDispatch(shim::abi::stub_ctx* c, void* rp) {
     auto* r = static_cast<shim::abi::ms_regs*>(rp);
     auto fn = reinterpret_cast<uint64_t (SHIM_SYSV_ABI *)(JNIEnv*, jobject, jvalue*)>(c->target);
-    r->ret_gp = fn((JNIEnv*) r->gp[0], (jobject) r->gp[1], (jvalue*) r->gp[2]);
+    r->ret_gp = fn(win32jni::wrapEnv((JNIEnv*) r->gp[0]), (jobject) r->gp[1], (jvalue*) r->gp[2]);
 }
 #endif
 template<bool isStatic, bool isGetter, bool isSetter, typename T> struct ModHandle;
