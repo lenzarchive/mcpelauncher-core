@@ -388,6 +388,9 @@ static void requestGoogleCredentialsImpl(const void* caller_addr, S onsuccess, F
                 if(newline != std::string::npos) {
                     credstr = credstr.substr(0, newline);
                 }
+                if(!credstr.empty() && credstr.back() == '\r') {
+                    credstr.pop_back();
+                }
                 size_t sep = credstr.find(':');
                 if(sep != std::string::npos) {
                     std::string email = credstr.substr(0, sep);
