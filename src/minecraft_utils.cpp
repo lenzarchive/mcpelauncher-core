@@ -408,8 +408,11 @@ static void requestGoogleCredentialsImpl(const void* caller_addr, S onsuccess, F
 }
 
 #ifdef _WIN32
-static void requestGoogleCredentials(void (*onsuccess)(const char* email, const char* token), void (*onfailure)(const char* error)) {
-    requestGoogleCredentialsImpl(__builtin_return_address(0), onsuccess, onfailure);
+static void SHIM_MS_ABI requestGoogleCredentialsDispatch(shim::abi::stub_ctx*, void* rp) {
+    auto* r = static_cast<shim::abi::sysv_regs*>(rp);
+    requestGoogleCredentialsImpl(reinterpret_cast<const void*>(r->stack[-1]),
+        reinterpret_cast<void (SHIM_SYSV_ABI *)(const char*, const char*)>(r->gp[0]),
+        reinterpret_cast<void (SHIM_SYSV_ABI *)(const char*)>(r->gp[1]));
 }
 #else
 __attribute__((noinline)) static void requestGoogleCredentials(void (*onsuccess)(GoogleCredentials creds), void (*onfailure)(const char* error)) {
@@ -681,7 +684,12 @@ std::unordered_map<std::string, void*> MinecraftUtils::getApi() {
     syms["mcpelauncher_package_version_patch"] = (void*)&MinecraftVersion::patch;
     syms["mcpelauncher_package_version_revision"] = (void*)&MinecraftVersion::revision;
 
+#ifdef _WIN32
+    static shim::abi::stub_ctx credentialsStub{&requestGoogleCredentialsDispatch, nullptr};
+    syms["mcpelauncher_request_google_credentials"] = shim::abi::make_stub(false, &credentialsStub);
+#else
     syms["mcpelauncher_request_google_credentials"] = HOSTFN requestGoogleCredentials;
+#endif
 
     // jnivm api to provide java class implementations from mods
 
